@@ -23,12 +23,13 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QFileDialog, QMessageBox
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt
 
 # 版本信息
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 __repo__ = "Funny1Potato/FP-DataHelper"
 
 # 导入更新模块
 from updater import Updater, CheckThread, DownloadThread
 from method_process import MethodProcess, PROGRAM_DIR, RETIRED_SORTER
+from Methods.desktop_options import METHOD_PRESENTATION, MethodParameterForm, OavColumnsDialog, show_alignment_preview
 
 
 # 图标 base64 数据 (64x64)
@@ -38,162 +39,157 @@ ICON_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAA
 # ==================== UI 定义 ====================
 class main_Ui_Form(object):
     def setupUi(self, widget):
-        widget.setObjectName("Form")
-        widget.resize(1280, 720)
+        widget.setObjectName("workspace")
+        layout = QtWidgets.QVBoxLayout(widget)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(16)
 
-        # 主布局：左右分栏
-        main_layout = QtWidgets.QHBoxLayout(widget)
-        main_layout.setContentsMargins(10, 10, 10, 10)
-        main_layout.setSpacing(10)
+        toolbar = QHBoxLayout()
+        title = QLabel("FP-DataHelper")
+        title.setObjectName("appTitle")
+        toolbar.addWidget(title)
+        toolbar.addStretch()
+        self.batch = QPushButton("批量执行…")
+        self.option = QPushButton("设置…")
+        for button in (self.batch, self.option):
+            toolbar.addWidget(button)
+        layout.addLayout(toolbar)
 
-        # ========== 左侧：输出区域 ==========
-        left_layout = QtWidgets.QVBoxLayout()
-        left_layout.setSpacing(5)
+        panels = QtWidgets.QSplitter(Qt.Horizontal)
+        panels.setChildrenCollapsible(False)
+        panels.setHandleWidth(14)
+        layout.addWidget(panels, stretch=1)
 
-        self.output_label = QtWidgets.QLabel(widget)
-        self.output_label.setText("输出信息：")
-        left_layout.addWidget(self.output_label)
+        task_panel = QtWidgets.QFrame()
+        task_panel.setObjectName("panel")
+        task_panel.setMinimumWidth(355)
+        task = QVBoxLayout(task_panel)
+        task.setContentsMargins(19, 17, 19, 17)
+        task.setSpacing(12)
+        task_title = QLabel("处理任务")
+        task_title.setObjectName("sectionTitle")
+        task.addWidget(task_title)
+        form = QtWidgets.QFormLayout()
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        form.setVerticalSpacing(10)
+        self.ChooseMethods = QComboBox()
+        self.ChooseMethods.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.ChooseMethods.setMinimumContentsLength(12)
+        form.addRow("处理方法", self.ChooseMethods)
 
-        self.output_area = QtWidgets.QPlainTextEdit(widget)
+        self.file = QLineEdit()
+        self.file.setPlaceholderText("工作簿路径")
+        self.choosefile = QPushButton("选择…")
+        input_row = QHBoxLayout()
+        input_row.addWidget(self.file, stretch=1)
+        input_row.addWidget(self.choosefile)
+        form.addRow("Excel 文件", input_row)
+        form.labelForField(input_row).setBuddy(self.file)
+
+        task.addLayout(form)
+        self.parameters = MethodParameterForm(PROGRAM_DIR / "Methods")
+        task.addWidget(self.parameters)
+
+        self.sort_options = QWidget()
+        sort_actions = QHBoxLayout(self.sort_options)
+        sort_actions.setContentsMargins(0, 0, 0, 0)
+        self.preview_sort = QPushButton("预览分组")
+        self.audit_sort = QCheckBox("在结果中附加复核表")
+        sort_actions.addWidget(self.preview_sort)
+        sort_actions.addWidget(self.audit_sort)
+        sort_actions.addStretch(1)
+        task.addWidget(self.sort_options)
+
+        self.threshold_options = QWidget()
+        threshold_actions = QHBoxLayout(self.threshold_options)
+        threshold_actions.setContentsMargins(0, 0, 0, 0)
+        self.trace_threshold = QCheckBox("附加阈值来源")
+        self.configure_oav = QPushButton("设置 OAV 排名…")
+        threshold_actions.addWidget(self.trace_threshold)
+        threshold_actions.addWidget(self.configure_oav)
+        threshold_actions.addStretch(1)
+        task.addWidget(self.threshold_options)
+
+        task.addStretch(1)
+        self.run = QPushButton("运行任务")
+        self.run.setObjectName("primary")
+        task.addWidget(self.run)
+        panels.addWidget(task_panel)
+
+        log_panel = QtWidgets.QFrame()
+        log_panel.setObjectName("panel")
+        log_panel.setMinimumWidth(320)
+        logs = QVBoxLayout(log_panel)
+        logs.setContentsMargins(19, 17, 19, 17)
+        logs.setSpacing(10)
+        log_header = QHBoxLayout()
+        log_title = QLabel("运行日志")
+        log_title.setObjectName("sectionTitle")
+        log_header.addWidget(log_title)
+        log_header.addStretch(1)
+        self.clear_btn = QPushButton("清空日志")
+        log_header.addWidget(self.clear_btn)
+        logs.addLayout(log_header)
+        self.output_area = QtWidgets.QPlainTextEdit()
         self.output_area.setReadOnly(True)
-        font = QtGui.QFont("Consolas", 9)
-        self.output_area.setFont(font)
-        left_layout.addWidget(self.output_area)
+        self.output_area.setFont(QtGui.QFont("Consolas", 10))
+        logs.addWidget(self.output_area, stretch=1)
 
-        # 输入区域（用于程序交互）
-        input_layout = QtWidgets.QHBoxLayout()
-        self.input_label = QtWidgets.QLabel(widget)
-        self.input_label.setText("输入：")
-        input_layout.addWidget(self.input_label)
-        self.cmd_input = QtWidgets.QLineEdit(widget)
-        self.cmd_input.setMinimumHeight(28)
-        self.cmd_input.setPlaceholderText("程序需要输入时在此输入，按回车或点击发送")
-        self.cmd_input.setEnabled(False)
-        input_layout.addWidget(self.cmd_input, stretch=1)
-        self.send_btn = QtWidgets.QPushButton(widget)
-        self.send_btn.setText("发送")
-        self.send_btn.setMinimumWidth(60)
-        self.send_btn.setEnabled(False)
-        input_layout.addWidget(self.send_btn)
-        left_layout.addLayout(input_layout)
+        input_controls = QHBoxLayout()
+        self.cmd_input = QLineEdit()
+        self.cmd_input.setPlaceholderText("回应查询提示，回车发送")
+        self.send_btn = QPushButton("发送")
+        input_controls.addWidget(self.cmd_input, stretch=1)
+        input_controls.addWidget(self.send_btn)
+        logs.addLayout(input_controls)
+        results = QHBoxLayout()
+        results.addStretch()
+        self.reuse_result = QPushButton("结果作为输入")
+        self.open_result = QPushButton("打开结果")
+        results.addWidget(self.reuse_result)
+        results.addWidget(self.open_result)
+        logs.addLayout(results)
+        panels.addWidget(log_panel)
+        panels.setStretchFactor(0, 2)
+        panels.setStretchFactor(1, 3)
+        panels.setSizes([430, 620])
 
-        # 清空按钮
-        self.clear_btn = QtWidgets.QPushButton(widget)
-        self.clear_btn.setText("清空输出")
-        self.clear_btn.setObjectName("clear_btn")
-        left_layout.addWidget(self.clear_btn, alignment=QtCore.Qt.AlignRight)
-
-        main_layout.addLayout(left_layout, stretch=1)
-
-        # ========== 右侧：参数和按钮 ==========
-        self.right_layout = QtWidgets.QVBoxLayout()
-        self.right_layout.setSpacing(30)
-
-        # 方法选择
-        method_layout = QtWidgets.QHBoxLayout()
-        self.label = QtWidgets.QLabel(widget)
-        self.label.setObjectName("label")
-        self.label.setMinimumWidth(45)
-        method_layout.addWidget(self.label)
-        self.ChooseMethods = QtWidgets.QComboBox(widget)
-        self.ChooseMethods.setFixedHeight(50)
-        self.ChooseMethods.setObjectName("ChooseMethods")
-        method_layout.addWidget(self.ChooseMethods, stretch=1)
-        self.right_layout.addLayout(method_layout)
-
-        # 文件选择
-        file_layout = QtWidgets.QHBoxLayout()
-        self.label_2 = QtWidgets.QLabel(widget)
-        self.label_2.setObjectName("label_2")
-        self.label_2.setMinimumWidth(45)
-        file_layout.addWidget(self.label_2)
-        self.file = QtWidgets.QLineEdit(widget)
-        self.file.setFixedHeight(50)
-        self.file.setObjectName("file")
-        file_layout.addWidget(self.file)
-        self.choosefile = QtWidgets.QToolButton(widget)
-        self.choosefile.setFixedHeight(50)
-        self.choosefile.setObjectName("choosefile")
-        file_layout.addWidget(self.choosefile)
-        self.right_layout.addLayout(file_layout)
-
-        # 参数1
-        para1_layout = QtWidgets.QHBoxLayout()
-        self.label_3 = QtWidgets.QLabel(widget)
-        self.label_3.setObjectName("label_3")
-        self.label_3.setMinimumWidth(45)
-        para1_layout.addWidget(self.label_3)
-        self.input1 = QtWidgets.QLineEdit(widget)
-        self.input1.setFixedHeight(50)
-        self.input1.setObjectName("input1")
-        para1_layout.addWidget(self.input1)
-        self.choosefile_para1 = QtWidgets.QToolButton(widget)
-        self.choosefile_para1.setFixedHeight(50)
-        self.choosefile_para1.setText("...")
-        self.choosefile_para1.setObjectName("choosefile_para1")
-        para1_layout.addWidget(self.choosefile_para1)
-        self.right_layout.addLayout(para1_layout)
-
-        # 参数2
-        para2_layout = QtWidgets.QHBoxLayout()
-        self.label_4 = QtWidgets.QLabel(widget)
-        self.label_4.setObjectName("label_4")
-        self.label_4.setMinimumWidth(45)
-        para2_layout.addWidget(self.label_4)
-        self.input2 = QtWidgets.QLineEdit(widget)
-        self.input2.setFixedHeight(50)
-        self.input2.setObjectName("input2")
-        para2_layout.addWidget(self.input2)
-        self.right_layout.addLayout(para2_layout)
-
-        # 参数3
-        para3_layout = QtWidgets.QHBoxLayout()
-        self.label_5 = QtWidgets.QLabel(widget)
-        self.label_5.setObjectName("label_5")
-        self.label_5.setMinimumWidth(45)
-        para3_layout.addWidget(self.label_5)
-        self.input3 = QtWidgets.QLineEdit(widget)
-        self.input3.setFixedHeight(50)
-        self.input3.setObjectName("input3")
-        para3_layout.addWidget(self.input3)
-        self.right_layout.addLayout(para3_layout)
-
-        # 弹性空间（将按钮推到底部）
-        self.right_layout.addStretch(1)
-
-        # 按钮行
-        btn_layout = QtWidgets.QHBoxLayout()
-        self.option = QtWidgets.QPushButton(widget)
-        self.option.setMinimumSize(QtCore.QSize(120, 50))
-        self.option.setObjectName("option")
-        btn_layout.addWidget(self.option)
-        self.batch = QtWidgets.QPushButton(widget)
-        self.batch.setMinimumSize(QtCore.QSize(120, 50))
-        self.batch.setObjectName("batch")
-        btn_layout.addWidget(self.batch)
-        self.run = QtWidgets.QPushButton(widget)
-        self.run.setMinimumSize(QtCore.QSize(120, 50))
-        self.run.setObjectName("run")
-        btn_layout.addWidget(self.run)
-        self.right_layout.addLayout(btn_layout)
-
-        main_layout.addLayout(self.right_layout, stretch=1)
-
-        self.retranslateUi(widget)
-        QtCore.QMetaObject.connectSlotsByName(widget)
-
-    def retranslateUi(self, widget):
-        _translate = QtCore.QCoreApplication.translate
-        widget.setWindowTitle(_translate("Form", f"FP-DataHelper - {__version__}"))
-        self.run.setText(_translate("Form", "运行"))
-        self.batch.setText(_translate("Form", "批量执行"))
-        self.label.setText(_translate("Form", "方法："))
-        self.label_2.setText(_translate("Form", "文件："))
-        self.label_3.setText(_translate("Form", "参数1："))
-        self.label_4.setText(_translate("Form", "参数2："))
-        self.label_5.setText(_translate("Form", "参数3："))
-        self.choosefile.setText(_translate("Form", "选择文件"))
-        self.option.setText(_translate("Form", "选项"))
+        footer = QHBoxLayout()
+        self.status = QLabel("就绪")
+        self.status.setObjectName("taskStatus")
+        footer.addWidget(self.status)
+        footer.addStretch()
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedSize(135, 7)
+        self.progress.hide()
+        footer.addWidget(self.progress)
+        layout.addLayout(footer)
+        widget.setStyleSheet("""
+            QWidget#workspace { background: #eef3f6; color: #213541; }
+            QFrame#panel { background: #ffffff; border: 1px solid #d4dfe5; border-radius: 11px; }
+            QLabel, QCheckBox { color: #213541; }
+            QLabel#appTitle { font-size: 24px; font-weight: 700; color: #153842; }
+            QLabel#sectionTitle { font-size: 16px; font-weight: 700; color: #153842; }
+            QLabel#taskStatus { color: #3c5865; }
+            QPushButton { min-height: 30px; padding: 1px 10px; color: #213541; background: #ffffff;
+                border: 1px solid #bdcdd6; border-radius: 6px; }
+            QPushButton:hover { border-color: #23776e; background: #eef8f6; }
+            QPushButton:focus { border: 2px solid #23776e; }
+            QPushButton:disabled { color: #687d87; background: #f4f6f8; border-color: #dbe4e9; }
+            QPushButton#primary { min-height: 38px; font-weight: 700; color: white; background: #17665d;
+                border-color: #17665d; }
+            QPushButton#primary:hover { background: #13564f; }
+            QPushButton#primary:disabled { color: #5f7778; background: #e2eeee; border-color: #c5dada; }
+            QLineEdit, QComboBox, QPlainTextEdit { padding: 4px 7px; background: #ffffff; color: #213541;
+                border: 1px solid #bdcdd6; border-radius: 6px; selection-background-color: #17665d; }
+            QLineEdit, QComboBox { min-height: 23px; }
+            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #23776e; }
+            QLineEdit:disabled { background: #f4f6f8; color: #687d87; }
+            QProgressBar { background: #d6e4e8; border-radius: 3px; }
+            QProgressBar::chunk { background: #17665d; border-radius: 3px; }
+        """)
 
 
 # ==================== 工具函数 ====================
@@ -263,98 +259,47 @@ def load_builtin_workflows():
         return {}
 
 def get_folders(path):
-    folders = []
-    files = os.listdir(path)
-    for file in files:
-        if file.casefold() != RETIRED_SORTER.casefold() and os.path.isdir(os.path.join(path, file)):
-            folders.append(file)
-    return folders
+    return [folder.name for folder in Path(path).iterdir()
+            if folder.name.casefold() != RETIRED_SORTER.casefold()
+            and (folder / "__init__.py").is_file()]
 
 
 # ==================== 批量执行相关类 ====================
 class AddTaskDialog(QDialog):
-    """添加任务对话框"""
     def __init__(self, methods, parent=None):
         super().__init__(parent)
         self.setWindowTitle("添加方法")
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.setMinimumWidth(400)
-        self.methods = ["请选择方法"] + methods
-        
+        self.setMinimumWidth(420)
         layout = QVBoxLayout(self)
-        
-        # 方法选择
-        method_layout = QHBoxLayout()
-        method_layout.addWidget(QLabel("方法:"))
+        method_row = QtWidgets.QFormLayout()
         self.method_combo = QComboBox()
-        self.method_combo.addItems(self.methods)
-        self.method_combo.currentTextChanged.connect(self.on_method_changed)
-        method_layout.addWidget(self.method_combo, stretch=1)
-        layout.addLayout(method_layout)
-        
-        # 参数输入
-        self.para1_label = QLabel("参数1:")
-        self.para1_input = QLineEdit()
-        self.para1_input.setPlaceholderText("")
-        para1_layout = QHBoxLayout()
-        para1_layout.addWidget(self.para1_label)
-        para1_layout.addWidget(self.para1_input, stretch=1)
-        layout.addLayout(para1_layout)
-        
-        self.para2_label = QLabel("参数2:")
-        self.para2_input = QLineEdit()
-        self.para2_input.setPlaceholderText("")
-        para2_layout = QHBoxLayout()
-        para2_layout.addWidget(self.para2_label)
-        para2_layout.addWidget(self.para2_input, stretch=1)
-        layout.addLayout(para2_layout)
-        
-        self.para3_label = QLabel("参数3:")
-        self.para3_input = QLineEdit()
-        self.para3_input.setPlaceholderText("")
-        para3_layout = QHBoxLayout()
-        para3_layout.addWidget(self.para3_label)
-        para3_layout.addWidget(self.para3_input, stretch=1)
-        layout.addLayout(para3_layout)
-        
-        # 按钮
-        btn_layout = QHBoxLayout()
-        ok_btn = QPushButton("确定")
-        cancel_btn = QPushButton("取消")
-        ok_btn.clicked.connect(self.accept)
-        cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(ok_btn)
-        btn_layout.addWidget(cancel_btn)
-        layout.addLayout(btn_layout)
-    
-    def on_method_changed(self, method_name):
-        """方法改变时更新参数提示"""
-        if method_name == "请选择方法":
-            self.para1_input.setPlaceholderText("")
-            self.para2_input.setPlaceholderText("")
-            self.para3_input.setPlaceholderText("")
-            return
-        
-        try:
-            with (PROGRAM_DIR / "Methods" / method_name / "Config.json").open(encoding="utf-8") as f:
-                config = json.load(f)
-            self.para1_input.setPlaceholderText(config.get("Para1", ""))
-            self.para2_input.setPlaceholderText(config.get("Para2", ""))
-            self.para3_input.setPlaceholderText(config.get("Para3", ""))
-        except:
-            pass
-    
+        self.method_combo.addItem("请选择方法")
+        for method in methods:
+            self.method_combo.addItem(METHOD_PRESENTATION.get(method, (method,))[0], method)
+        method_row.addRow("处理方法", self.method_combo)
+        layout.addLayout(method_row)
+
+        self.parameters = MethodParameterForm(PROGRAM_DIR / "Methods")
+        layout.addWidget(self.parameters)
+        self.method_combo.currentIndexChanged.connect(self.on_method_changed)
+
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("确定")
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def on_method_changed(self, index):
+        self.parameters.set_method(self.method_combo.itemData(index))
+
     def get_task(self):
-        """获取任务配置"""
-        method = self.method_combo.currentText()
-        if method == "请选择方法":
+        method = self.method_combo.currentData()
+        if method is None:
             return None
-        return {
-            "method": method,
-            "para1": self.para1_input.text() or "",
-            "para2": self.para2_input.text() or "",
-            "para3": self.para3_input.text() or ""
-        }
+        first, second, third = self.parameters.values()
+        return {"method": method, "para1": first, "para2": second, "para3": third}
 
 
 class BatchDialog(QDialog):
@@ -705,150 +650,115 @@ class BatchExecutor(QObject):
 # ==================== 主窗口 ====================
 class MainForm(QMainWindow, main_Ui_Form):
     def __init__(self, parent=None):
-        super(MainForm, self).__init__(parent)
+        super().__init__(parent)
         self.setWindowTitle(f"FP-DataHelper - {__version__}")
-        self.resize(1280, 720)  # 设置主窗口初始大小
-        self.aspect_ratio = 16 / 9  # 宽高比 16:9
-        self.base_width = 1280  # 基准宽度
-        self.base_height = 720  # 基准高度
-        central_widget = QtWidgets.QWidget()
+        self.resize(1100, 680)
+        self.setMinimumSize(770, 500)
+        central_widget = QWidget()
         self.setCentralWidget(central_widget)
         self.setupUi(central_widget)
 
         self.job = None
         self.batch_executor = None
         self.close_requested = False
+        self.last_result = None
+        self.concentrations = {}
+        self.method_values = {}
+        self.selected_method = None
 
-        # 保存需要缩放的控件引用
-        self._scalable_widgets = []
-        self._init_scalable_widgets()
-
-        # 方法列表
-        Methods = get_folders(PROGRAM_DIR / "Methods")
-        self.ChooseMethods.addItems(["请选择方法"])
-        self.ChooseMethods.addItems(Methods)
-        self.ChooseMethods.setCurrentIndex(0)
+        methods = get_folders(PROGRAM_DIR / "Methods")
+        self.ChooseMethods.addItem("请选择方法")
+        for method in METHOD_PRESENTATION:
+            if method in methods:
+                self.ChooseMethods.addItem(METHOD_PRESENTATION[method][0], method)
+        for method in sorted(set(methods) - METHOD_PRESENTATION.keys()):
+            self.ChooseMethods.addItem(method, method)
         self.ChooseMethods.currentIndexChanged.connect(self.Methods_changed)
+        self.file.textChanged.connect(self.input_changed)
 
-        # 文件选择
-        self.file.setPlaceholderText("请选择文件")
         self.choosefile.clicked.connect(self.openFile)
-
-        # Para1 文件选择
-        self.choosefile_para1.clicked.connect(self.openFileForPara1)
-
-        # 按钮
-        self.option.clicked.connect(self.option_clicked)
         self.batch.clicked.connect(self.batch_clicked)
+        self.option.clicked.connect(self.option_clicked)
+        self.preview_sort.clicked.connect(self.preview_clicked)
+        self.configure_oav.clicked.connect(self.configure_concentrations)
         self.run.clicked.connect(self.run_clicked)
         self.clear_btn.clicked.connect(self.clear_output)
+        self.reuse_result.clicked.connect(self.reuse_last_result)
+        self.open_result.clicked.connect(self.open_last_result)
 
-        # 输入功能
         self.cmd_input.returnPressed.connect(self.send_input)
         self.send_btn.clicked.connect(self.send_input)
+        self.set_input_enabled(False)
+        self.Methods_changed(0)
 
-        # 初始化缩放控件
-        self._init_scalable_widgets()
-        # 初始缩放
-        self._update_scale(1.0)
-
-        # 初始化更新器
         self.updater = Updater(__repo__, __version__)
         self.check_thread = None
         self.download_thread = None
         self.download_cancelled = False
         self.pending_update = None
         self._is_manual_check = False
-        # 启动时检查更新（根据设置）
-        settings = load_settings()
-        if settings.get("auto_check_update", True):
+        if load_settings().get("auto_check_update", True):
             self._check_update()
-
-    def _init_scalable_widgets(self):
-        """初始化需要缩放的控件列表"""
-        self._scalable_widgets = [
-            self.output_label, self.label, self.label_2, self.label_3, self.label_4, self.label_5,
-            self.input_label
-        ]
-
-    def _update_scale(self, scale_factor):
-        """更新所有可缩放元素的大小"""
-        # 计算缩放后的字体大小
-        base_font_size = 10
-        new_font_size = max(8, int(base_font_size * scale_factor))
-
-        # 更新输入框和按钮高度
-        base_height = 50
-        new_height = max(35, int(base_height * scale_factor))
-
-        # 更新按钮大小
-        btn_base_width = 160
-        btn_base_height = 50
-        new_btn_width = max(100, int(btn_base_width * scale_factor))
-        new_btn_height = max(35, int(btn_base_height * scale_factor))
-
-        # 更新行间距
-        base_spacing = 30
-        new_spacing = max(15, int(base_spacing * scale_factor))
-        self.right_layout.setSpacing(new_spacing)
-
-        # 应用到输入框
-        for widget in [self.ChooseMethods, self.file, self.choosefile,
-                       self.input1, self.choosefile_para1,
-                       self.input2, self.input3,
-                       self.cmd_input, self.send_btn]:
-            widget.setFixedHeight(new_height)
-
-        # 应用到按钮
-        for widget in [self.option, self.batch, self.run]:
-            widget.setFixedSize(QtCore.QSize(new_btn_width, new_btn_height))
-
-        # 更新字体
-        font = QtGui.QFont()
-        font.setPointSize(new_font_size)
-
-        # 应用到标签
-        for widget in self._scalable_widgets:
-            widget.setFont(font)
-
-        # 应用到输入框
-        input_font = QtGui.QFont()
-        input_font.setPointSize(new_font_size)
-        for widget in [self.ChooseMethods, self.file, self.input1,
-                       self.input2, self.input3, self.cmd_input]:
-            widget.setFont(input_font)
-
-        # 更新按钮字体
-        for widget in [self.option, self.run, self.clear_btn, self.send_btn,
-                       self.choosefile, self.choosefile_para1]:
-            widget.setFont(font)
-
-        # 更新输出区域字体
-        output_font = QtGui.QFont("Consolas", max(7, int(9 * scale_factor)))
-        self.output_area.setFont(output_font)
 
     def openFile(self):
         fileName, _ = QFileDialog.getOpenFileName(self, "选择文件", "", "Excel 工作簿 (*.xlsx)")
         if fileName:
             self.file.setText(fileName)
 
-    def openFileForPara1(self):
-        fileName, _ = QFileDialog.getOpenFileName(self, "选择文件", "", "Excel 工作簿 (*.xlsx)")
-        if fileName:
-            self.input1.setText(fileName)
-
     def Methods_changed(self, index):
-        text = self.ChooseMethods.currentText()
-        try:
-            with (PROGRAM_DIR / "Methods" / text / "Config.json").open(encoding="utf-8") as file:
-                config_dict = json.loads(file.read())
-            self.input1.setPlaceholderText(config_dict.get("Para1", ""))
-            self.input2.setPlaceholderText(config_dict.get("Para2", ""))
-            self.input3.setPlaceholderText(config_dict.get("Para3", ""))
-        except:
-            self.input1.setPlaceholderText("")
-            self.input2.setPlaceholderText("")
-            self.input3.setPlaceholderText("")
+        if self.selected_method:
+            self.method_values[self.selected_method] = self.parameters.values()
+        method = self.ChooseMethods.itemData(index)
+        self.selected_method = method
+        self.parameters.set_method(method, self.method_values.get(method, ("", "", "")))
+        self.ChooseMethods.setToolTip(method or "")
+        self.sort_options.setVisible(method == "Sorter-0.1.0")
+        self.threshold_options.setVisible(method == "Threshold_Full")
+        self.update_actions()
+
+    def update_actions(self):
+        busy = self.job is not None or self.batch_executor is not None
+        ready = bool(self.selected_method and self.file.text().strip())
+        self.run.setEnabled(busy or ready)
+        self.preview_sort.setEnabled(not busy and bool(self.file.text().strip()))
+        self.open_result.setEnabled(not busy and self.last_result is not None)
+        self.reuse_result.setEnabled(not busy and self.last_result is not None)
+
+    def input_changed(self, filename):
+        self.file.setToolTip(filename)
+        self.concentrations.clear()
+        self.configure_oav.setText("设置 OAV 排名…")
+        self.update_actions()
+
+    def set_task_busy(self, busy, *, batch=False):
+        self.run.setText(("停止批量" if batch else "停止任务") if busy else "运行任务")
+        controls = (self.ChooseMethods, self.file, self.choosefile, self.parameters,
+                    self.sort_options, self.threshold_options, self.batch, self.option)
+        for widget in controls:
+            widget.setEnabled(not busy)
+        self.progress.setVisible(busy)
+        self.update_actions()
+
+    def open_last_result(self):
+        if self.last_result and not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.last_result)):
+            self.append_output(f"无法打开结果文件：{self.last_result}")
+
+    def reuse_last_result(self):
+        if self.last_result:
+            self.file.setText(self.last_result)
+
+    def configure_concentrations(self):
+        dialog = OavColumnsDialog(self.concentrations, parent=self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.concentrations = dialog.mapping
+            count = len(self.concentrations)
+            self.configure_oav.setText(f"OAV 排名（{count} 列）…" if count else "设置 OAV 排名…")
+
+    def preview_clicked(self):
+        filename = self.input_workbook()
+        if filename:
+            self.start_single("Sorter-0.1.0", {"File": filename, "Para2": self.parameters.values()[1], "Preview": True},
+                              kind="preview", label="检查表头和分组")
 
     def batch_clicked(self):
         """打开批量执行对话框"""
@@ -876,13 +786,9 @@ class MainForm(QMainWindow, main_Ui_Form):
             self.append_output(f"共 {len(task_queue)} 个任务")
             self.append_output("=" * 40)
             
-            # 禁用按钮
-            self.run.setText("停止批量")
-            self.batch.setEnabled(False)
-            self.option.setEnabled(False)
-            
             # 创建执行器
             self.batch_executor = BatchExecutor(task_queue, self)
+            self.set_task_busy(True, batch=True)
             self.batch_executor.task_started.connect(self.on_batch_task_started)
             self.batch_executor.task_finished.connect(self.on_batch_task_finished)
             self.batch_executor.task_failed.connect(self.on_batch_task_failed)
@@ -894,6 +800,7 @@ class MainForm(QMainWindow, main_Ui_Form):
     def on_batch_task_started(self, index, method):
         """批量任务开始"""
         self.set_input_enabled(True)
+        self.status.setText(f"正在执行批量任务 {index + 1}…")
         self.append_output(f"\n>>> 执行任务 {index + 1}: {method}")
         self.append_output("-" * 30)
     
@@ -902,6 +809,7 @@ class MainForm(QMainWindow, main_Ui_Form):
         self.set_input_enabled(False)
         self.append_output(f"任务 {index + 1} 完成")
         if output_file:
+            self.last_result = output_file
             self.append_output(f"输出文件: {output_file}")
     
     def on_batch_task_failed(self, index, error):
@@ -933,12 +841,11 @@ class MainForm(QMainWindow, main_Ui_Form):
 
     def finish_batch(self, summary):
         self.append_output(summary)
+        self.status.setText(summary)
         self.set_input_enabled(False)
-        self.run.setText("运行")
-        self.batch.setEnabled(True)
-        self.option.setEnabled(True)
         self.batch_executor.deleteLater()
         self.batch_executor = None
+        self.set_task_busy(False)
         self.after_task()
 
     def option_clicked(self):
@@ -984,47 +891,6 @@ class MainForm(QMainWindow, main_Ui_Form):
         parent_dialog.accept()  # 关闭设置对话框
         self._check_update(force=True)
 
-    def resizeEvent(self, event):
-        """窗口自由缩放，内部内容按16:9排布"""
-        new_size = event.size()
-        width = new_size.width()
-        height = new_size.height()
-
-        # 最小边距
-        min_margin = 20
-
-        # 计算16:9区域
-        height_from_width = int(width * 9 / 16)
-        width_from_height = int(height * 16 / 9)
-
-        if height_from_width <= height:
-            # 宽度为主，垂直居中
-            content_width = width
-            content_height = height_from_width
-            margin_top = max(min_margin, (height - content_height) // 2)
-            margin_bottom = max(min_margin, height - content_height - margin_top)
-            margin_left = min_margin
-            margin_right = min_margin
-        else:
-            # 高度为主，水平居中
-            content_width = width_from_height
-            content_height = height
-            margin_top = min_margin
-            margin_bottom = min_margin
-            margin_left = max(min_margin, (width - content_width) // 2)
-            margin_right = max(min_margin, width - content_width - margin_left)
-
-        # 设置布局边距
-        self.centralWidget().layout().setContentsMargins(
-            margin_left, margin_top, margin_right, margin_bottom
-        )
-
-        # 计算缩放因子
-        scale_factor = content_width / self.base_width
-        self._update_scale(scale_factor)
-
-        super().resizeEvent(event)
-
     def clear_output(self):
         self.output_area.clear()
 
@@ -1046,58 +912,71 @@ class MainForm(QMainWindow, main_Ui_Form):
         else:
             self.cmd_input.clear()
 
+    def input_workbook(self):
+        filename = Path(self.file.text().strip())
+        if filename.suffix.lower() != ".xlsx" or not filename.is_file():
+            self.status.setText("请选择有效的 Excel 工作簿")
+            self.append_output("请选择或输入有效的 .xlsx 文件路径。")
+            return None
+        return str(filename.resolve())
+
     def run_clicked(self):
         target = self.batch_executor or self.job
         if target is not None:
             target.stop()
             return
-
-        method = self.ChooseMethods.currentText()
-        if method == "请选择方法":
-            self.append_output("请先选择一个方法")
+        method = self.selected_method
+        if not method or not (filename := self.input_workbook()):
             return
+        first, second, third = self.parameters.values()
+        first = first.strip()
+        if method == "RI_Calculator" and first:
+            first = str(Path(first).resolve())
+        parameters = {"Para1": first, "Para2": second, "Para3": third, "File": filename}
+        if method == "Sorter-0.1.0":
+            parameters["Audit"] = self.audit_sort.isChecked()
+        elif method == "Threshold_Full":
+            parameters["TraceThresholds"] = self.trace_threshold.isChecked()
+            if self.concentrations:
+                parameters.update(OavColumns=self.concentrations, OavMedium="water")
+        self.start_single(method, parameters, kind="task", label=self.ChooseMethods.currentText())
 
-        filename = self.file.text()
-        if not filename:
-            self.append_output("请先选择文件")
-            return
-
-        self.run.setText("停止")
-        self.batch.setEnabled(False)
-        self.option.setEnabled(False)
-        self.set_input_enabled(True)
-        self.append_output(f"开始执行: {method}")
-        self.append_output("-" * 40)
-
+    def start_single(self, method, parameters, *, kind, label):
+        self.job_kind = kind
         self.job = MethodProcess(self)
+        self.set_task_busy(True)
+        self.set_input_enabled(kind == "task")
+        self.status.setText(f"正在{label}…")
+        self.append_output(f"开始执行：{label}")
         self.job.output_ready.connect(self.append_output)
         self.job.succeeded.connect(self.on_single_success)
         self.job.failed.connect(self.on_single_failure)
         self.job.cancelled.connect(self.on_single_cancelled)
-        self.job.start(method, {
-            "Para1": self.input1.text(),
-            "Para2": self.input2.text(),
-            "Para3": self.input3.text(),
-            "File": os.path.abspath(filename),
-        })
+        self.job.start(method, parameters)
 
     def on_single_success(self, path):
-        self.finish_single(f"执行完成，输出文件：{path}")
+        if self.job_kind == "preview":
+            try:
+                show_alignment_preview(path, self)
+            except (OSError, ValueError) as error:
+                self.append_output(f"无法显示预览窗口：{error}")
+        else:
+            self.last_result = path
+        self.finish_single(f"执行完成，输出文件：{path}", "已完成")
 
     def on_single_failure(self, error):
-        self.finish_single(f"执行失败：{error}")
+        self.finish_single(f"执行失败：{error}", "执行失败")
 
     def on_single_cancelled(self):
-        self.finish_single("执行已终止")
+        self.finish_single("执行已终止", "已停止")
 
-    def finish_single(self, summary):
+    def finish_single(self, summary, status):
         self.append_output(summary)
-        self.run.setText("运行")
-        self.batch.setEnabled(True)
-        self.option.setEnabled(True)
+        self.status.setText(status)
         self.set_input_enabled(False)
         self.job.deleteLater()
         self.job = None
+        self.set_task_busy(False)
         self.after_task()
 
     # ==================== 更新相关方法 ====================

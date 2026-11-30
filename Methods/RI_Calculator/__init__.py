@@ -108,53 +108,44 @@ def load_alkanes(file_path):
     return alkanes
 
 # ================= 保留指数计算 =================
+def ri_reference(t_x, alkanes):
+    if not math.isfinite(t_x) or t_x <= 0:
+        return None, None
+    for point in alkanes:
+        if abs(t_x - point[1]) < 1e-10:
+            return point, point
+    if t_x < alkanes[0][1]:
+        return "低于范围", None
+    if t_x > alkanes[-1][1]:
+        return "超出范围", None
+    return next((low, high) for low, high in zip(alkanes, alkanes[1:]) if low[1] <= t_x < high[1])
+
+
+def interpolate_ri(t_x, low, high, *, kovats=False):
+    if high is None:
+        return low
+    z, t_z = low
+    z1, t_z1 = high
+    if low == high:
+        return 100 * z
+    if kovats:
+        denominator = math.log10(t_z1) - math.log10(t_z)
+        if denominator:
+            fraction = (math.log10(t_x) - math.log10(t_z)) / denominator
+        else:
+            fraction = math.log1p((t_x - t_z) / t_z) / math.log1p((t_z1 - t_z) / t_z)
+    else:
+        fraction = (t_x - t_z) / (t_z1 - t_z)
+    return round(100 * (z + (z1 - z) * fraction), 1)
+
+
 def calc_ri_kovats(t_x, alkanes):
     """Kovats对数插值公式计算保留指数。"""
-    if t_x <= 0:
-        return None
-    # 等于某个烷烃
-    for carbon_num, rt in alkanes:
-        if abs(t_x - rt) < 1e-10:
-            return carbon_num * 100
-    # 低于范围
-    if t_x < alkanes[0][1]:
-        return "低于范围"
-    # 超出范围
-    if t_x > alkanes[-1][1]:
-        return "超出范围"
-    # 查找包围的两个烷烃
-    for i in range(len(alkanes) - 1):
-        z, t_z = alkanes[i]
-        z1, t_z1 = alkanes[i + 1]
-        if t_z <= t_x < t_z1:
-            if t_z <= 0 or t_z1 <= 0:
-                return None
-            fraction = (math.log10(t_x) - math.log10(t_z)) / (math.log10(t_z1) - math.log10(t_z))
-            ri = 100 * (z + (z1 - z) * fraction)
-            return round(ri, 1)
-    return None
+    return interpolate_ri(t_x, *ri_reference(t_x, alkanes), kovats=True)
 
 def calc_ri_linear(t_x, alkanes):
     """线性插值公式计算保留指数。"""
-    if t_x <= 0:
-        return None
-    for carbon_num, rt in alkanes:
-        if abs(t_x - rt) < 1e-10:
-            return carbon_num * 100
-    if t_x < alkanes[0][1]:
-        return "低于范围"
-    if t_x > alkanes[-1][1]:
-        return "超出范围"
-    for i in range(len(alkanes) - 1):
-        z, t_z = alkanes[i]
-        z1, t_z1 = alkanes[i + 1]
-        if t_z <= t_x < t_z1:
-            if t_z1 == t_z:
-                return None
-            fraction = (t_x - t_z) / (t_z1 - t_z)
-            ri = 100 * (z + (z1 - z) * fraction)
-            return round(ri, 1)
-    return None
+    return interpolate_ri(t_x, *ri_reference(t_x, alkanes))
 
 # ================= NIST RI 查询 =================
 def get_nist_ri(cas, calc_ri):
@@ -271,9 +262,11 @@ def process_sheet(ws, alkanes, formula, agg, cas_col_param, name_col_param, show
         for tc in time_cols:
             if tc < len(row) and row[tc] is not None:
                 try:
-                    rts.append(float(row[tc]))
+                    rt = float(row[tc])
                 except (ValueError, TypeError):
-                    pass
+                    continue
+                if math.isfinite(rt):
+                    rts.append(rt)
 
         # 聚合保留时间
         if not rts:
@@ -344,12 +337,6 @@ def main():
     para2 = option.get("Para2", "").strip()  # 公式,聚合
     para3 = option.get("Para3", "").strip()  # CAS列,名称列
 
-    # 解析Para1：参考文件路径
-    if not para1:
-        raise ValueError("请提供正构烷烃参考文件路径（Para1）。")
-    if not os.path.exists(para1):
-        raise ValueError(f"参考文件不存在: {para1}")
-
     # 解析Para2：公式和聚合方式
     if para2:
         parts = [p.strip().upper() for p in para2.split(",")]
@@ -357,6 +344,11 @@ def main():
         agg = parts[1] if len(parts) > 1 and parts[1] in ("A", "MIN", "MAX") else "A"
     else:
         formula, agg = "L", "A"
+
+    if not para1:
+        raise ValueError("请提供正构烷烃参考文件路径（Para1）。")
+    if not os.path.exists(para1):
+        raise ValueError(f"参考文件不存在: {para1}")
 
     # 解析Para3：CAS列和名称列
     cas_col_param = None

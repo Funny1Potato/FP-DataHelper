@@ -2,8 +2,8 @@ import openpyxl
 import time
 import sys
 import json
-import re
 from pathlib import Path
+from urllib.parse import urlencode
 
 from tqdm import tqdm
 
@@ -16,6 +16,15 @@ from method_support import (
     should_append_columns, write_columns,
     find_header_row, worksheet_column, is_cas_header,
 )
+from Methods.lookup_cache import open_lookup_cache
+
+
+SOURCE = "ChemicalBook"
+SEARCH_URL = "https://www.chemicalbook.com/Search.aspx"
+
+
+def source_url(cas):
+    return f"{SEARCH_URL}?{urlencode({'keyword': cas})}"
 
 
 # ================= Selenium 抓取函数 =================
@@ -39,7 +48,7 @@ def init_driver():
     service = Service(driver_path)
     return webdriver.Chrome(service=service, options=options)
 
-def get_chemicalbook_data_with_retry(driver, cas):
+def get_chemicalbook_data_with_retry(driver, cas, *, on_failure=None):
     """
     带有手动重试机制的抓取函数
     """
@@ -48,6 +57,8 @@ def get_chemicalbook_data_with_retry(driver, cas):
         try:
             return _get_data_logic(driver, cas)
         except Exception as e:
+            if on_failure is not None:
+                on_failure(str(e))
             check_cancelled()
             print("\n" + "!"*50)
             print(f"【暂停警告】在抓取 {cas} 时遇到问题！")
@@ -82,7 +93,7 @@ def _get_data_logic(driver, cas):
     """
     核心抓取逻辑（不含重试循环）
     """
-    from selenium.common.exceptions import TimeoutException
+    from selenium.common.exceptions import NoSuchElementException, TimeoutException
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support import expected_conditions as EC
     from selenium.webdriver.support.ui import WebDriverWait
@@ -93,8 +104,7 @@ def _get_data_logic(driver, cas):
         "CB_Odor_Type": "\\"        
     }
 
-    url = f"https://www.chemicalbook.com/Search.aspx?keyword={cas}"
-    driver.get(url)
+    driver.get(source_url(cas))
     check_page_status(driver)
     
     wait = WebDriverWait(driver, 5) 
@@ -114,17 +124,20 @@ def _get_data_logic(driver, cas):
     try:
         ele = driver.find_element(By.XPATH, "//th[contains(text(), '气味')]/following-sibling::td")
         data["CB_Odor_Desc"] = ele.text.strip()
-    except: pass
+    except NoSuchElementException:
+        pass
 
     try:
         ele = driver.find_element(By.XPATH, "//th[contains(text(), '嗅觉阈值')]/following-sibling::td")
         data["CB_Odor_Threshold"] = ele.text.strip()
-    except: pass
+    except NoSuchElementException:
+        pass
 
     try:
         ele = driver.find_element(By.XPATH, "//th[contains(text(), '香型')]/following-sibling::td")
         data["CB_Odor_Type"] = ele.text.strip()
-    except: pass
+    except NoSuchElementException:
+        pass
 
     if len(windows) > 1:
         driver.close()
@@ -133,7 +146,7 @@ def _get_data_logic(driver, cas):
     return data
 
 # ================= 处理单个工作表，添加“香气属性”列 =================
-def process_sheet_add_odor(ws, cas_col_param, driver, show_progress=True):
+def process_sheet_add_odor(ws, cas_col_param, driver, show_progress=True, *, lookup=None):
     """为工作表计算香气属性列。"""
     cas_col = worksheet_column(ws, cas_col_param)
     header_idx = find_header_row(ws, is_cas_header, column=cas_col)
@@ -155,18 +168,22 @@ def process_sheet_add_odor(ws, cas_col_param, driver, show_progress=True):
 
     # 查询香气属性（缓存）
     odor_cache = {}
-    for cas in tqdm(cas_set, desc=f"查询 {ws.title} 香气属性", disable=not show_progress, unit="个"):
-        result = get_chemicalbook_data_with_retry(driver, cas)
+    for cas in tqdm(sorted(cas_set), desc=f"查询 {ws.title} 香气属性", disable=not show_progress, unit="个"):
+        check_cancelled()
+        if lookup is None:
+            result = get_chemicalbook_data_with_retry(driver, cas)
+            time.sleep(1.5)
+        else:
+            result = lookup(cas)
         # 合并三个字段为一个字符串
         parts = []
-        if result["CB_Odor_Desc"] != "\\":
+        if result["CB_Odor_Desc"] not in ("", "\\"):
             parts.append(f"气味:{result['CB_Odor_Desc']}")
-        if result["CB_Odor_Threshold"] != "\\":
+        if result["CB_Odor_Threshold"] not in ("", "\\"):
             parts.append(f"阈值:{result['CB_Odor_Threshold']}")
-        if result["CB_Odor_Type"] != "\\":
+        if result["CB_Odor_Type"] not in ("", "\\"):
             parts.append(f"香型:{result['CB_Odor_Type']}")
         odor_cache[cas] = "; ".join(parts) if parts else "\\"
-        time.sleep(1.5)   # 礼貌爬虫
 
     values = []
     for row in data_rows:
@@ -188,15 +205,32 @@ def main():
     driver = None
 
     try:
-        append = should_append_columns(wb)
-        print("正在启动浏览器...")
-        driver = init_driver()
+        with open_lookup_cache() as cache:
+            append = should_append_columns(wb)
 
-        def process(ws):
-            result = process_sheet_add_odor(ws, cas_col_param, driver)
-            write_columns(ws, *result, append=append)
+            def lookup(cas):
+                nonlocal driver
+                result = cache.get(SOURCE, cas)
+                if result is not None:
+                    return result
+                if driver is None:
+                    print("正在启动浏览器...")
+                    driver = init_driver()
 
-        process_workbook(wb, process)
+                def record_failure(message):
+                    cache.record(SOURCE, cas, source_url(cas), message, confirmed=False)
+
+                result = get_chemicalbook_data_with_retry(driver, cas, on_failure=record_failure)
+                if any(value not in ("", "\\") for value in result.values()):
+                    cache.record(SOURCE, cas, source_url(cas), result, confirmed=True)
+                time.sleep(1.5)
+                return result
+
+            def process(ws):
+                result = process_sheet_add_odor(ws, cas_col_param, driver, lookup=lookup)
+                write_columns(ws, *result, append=append)
+
+            process_workbook(wb, process)
         check_cancelled()
         out_path = save_workbook(wb, "_with_odor")
         print(f"处理完成，文件保存至：{out_path}")

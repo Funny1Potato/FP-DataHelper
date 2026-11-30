@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -62,12 +63,27 @@ def group_width(value):
     return width
 
 
+def column_assignment(value):
+    column, separator, assigned = value.partition("=")
+    column = column.strip().upper()
+    if not separator or not re.fullmatch(r"[A-Z]{1,3}", column) or not assigned.strip():
+        raise argparse.ArgumentTypeError("Expected COLUMN=UNIT, for example B=mg/L.")
+    return column, assigned.strip()
+
+
+def column_map(assignments):
+    mapping = dict(assignments)
+    if len(mapping) != len(assignments):
+        raise ValueError("Each column can be specified only once.")
+    return mapping
+
+
 def parser_for_methods():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--input", required=True, type=existing_workbook, help="Source .xlsx file")
     common.add_argument("--output-dir", type=Path, default=ROOT / "output",
                         help="Directory for result workbooks (default: FP-DataHelper/output)")
+    common.add_argument("--input", required=True, type=existing_workbook, help="Source .xlsx file")
     commands = parser.add_subparsers(dest="command", required=True)
     update = commands.add_parser("check-update", help="Check GitHub for a published update", allow_abbrev=False)
     update.add_argument("--skill-dir", type=Path, help="Directory containing the installed SKILL.md")
@@ -86,9 +102,12 @@ def parser_for_methods():
                                       description=help_text, allow_abbrev=False)
         command.set_defaults(method=method, interactive=False)
         if name == "sort":
-            command.add_argument("--rt-tolerance", required=True, type=rt_tolerance, help="Tolerance in minutes")
+            mode = command.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--rt-tolerance", type=rt_tolerance, help="Alignment tolerance in minutes")
+            mode.add_argument("--preview", action="store_true", help="Output detected headers and groups without sorting")
             command.add_argument("--group-width", type=group_width,
                                  help="Columns per group (modern sorter can detect this)")
+            command.add_argument("--audit", action="store_true", help="Include an Alignment Review worksheet")
         if name in ("ri", "threshold-simple", "threshold-full", "odor"):
             command.add_argument("--cas-column", default="", help="CAS column letter (default: auto-detect)")
         if name in ("ri", "silicon", "cas"):
@@ -102,6 +121,10 @@ def parser_for_methods():
             command.add_argument("--match", choices=("cas", "name"), help="Enable a custom lookup by CAS or name")
             command.add_argument("--selection", choices=("latest", "min", "max"))
             command.add_argument("--type-filter", choices=("all", "detection", "recognition"))
+            command.add_argument("--trace", action="store_true", help="Include the actual threshold records used")
+            command.add_argument("--oav-medium", choices=("water",), help="Confirm the water-based threshold is applicable")
+            command.add_argument("--concentration", action="append", default=[], type=column_assignment,
+                                 metavar="COLUMN=UNIT", help="Quantified concentration column for an OAV ranking")
         if name == "odor":
             command.add_argument("--interactive", action="store_true", help="Allow terminal prompts for retry or skip")
     return parser
@@ -110,7 +133,10 @@ def parser_for_methods():
 def method_parameters(args):
     parameters = {"File": str(args.input)}
     if args.command == "sort":
-        parameters.update(Para1=str(args.rt_tolerance), Para2=str(args.group_width or ""))
+        if args.preview and args.audit:
+            raise ValueError("--audit applies to alignment, which requires --rt-tolerance.")
+        parameters.update(Para1=str(args.rt_tolerance), Para2=str(args.group_width or ""),
+                          Preview=args.preview, Audit=args.audit)
     elif args.command == "ri":
         parameters.update(Para1=str(args.alkanes), Para2=f"{FORMULAS[args.formula]},{AGGREGATES[args.aggregate]}",
                           Para3=f"{args.cas_column},{args.name_column}", Nist=args.nist)
@@ -118,14 +144,20 @@ def method_parameters(args):
         parameters["Para1"] = args.name_column
     else:
         parameters["Para1"] = args.cas_column
-        if args.command == "threshold-full" and any((args.match, args.selection, args.type_filter)):
-            if args.match == "name" and args.cas_column:
-                raise ValueError("--cas-column applies to CAS lookup and cannot be combined with --match name.")
-            parameters["ThresholdSettings"] = {
-                "match_mode": args.match or "cas",
-                "value_mode": args.selection or "latest",
-                "type_filter": args.type_filter if args.type_filter in ("detection", "recognition") else "全部",
-            }
+        if args.command == "threshold-full":
+            if any((args.match, args.selection, args.type_filter)):
+                if args.match == "name" and args.cas_column:
+                    raise ValueError("--cas-column applies to CAS lookup and cannot be combined with --match name.")
+                parameters["ThresholdSettings"] = {
+                    "match_mode": args.match or "cas",
+                    "value_mode": args.selection or "latest",
+                    "type_filter": args.type_filter if args.type_filter in ("detection", "recognition") else "全部",
+                }
+            if bool(args.concentration) != bool(args.oav_medium):
+                raise ValueError("OAV requires --oav-medium water and at least one --concentration COLUMN=UNIT.")
+            parameters["TraceThresholds"] = args.trace
+            if args.concentration:
+                parameters.update(OavColumns=column_map(args.concentration), OavMedium=args.oav_medium)
     return parameters
 
 
@@ -137,14 +169,13 @@ def run_method(args):
     command = [str(python), "-B", "-u", "-X", "utf8"]
     if os.name == "nt":
         command.extend(("-c", WINDOWS_METHOD_BOOTSTRAP))
-    command.extend((str(method), json.dumps(parameters)))
     output_dir = args.output_dir.resolve()
     with TemporaryDirectory(prefix="fp-datahelper-cli-") as control:
         result = Path(control) / "result.json"
         env = {**os.environ, RESULT_PATH_ENV: str(result), OUTPUT_DIR_ENV: str(output_dir)}
         env.pop(CANCEL_PATH_ENV, None)
         completed = subprocess.run(
-            command, cwd=ROOT, env=env, stdout=sys.stderr,
+            [*command, str(method), json.dumps(parameters)], cwd=ROOT, env=env, stdout=sys.stderr,
             stdin=None if args.interactive else subprocess.DEVNULL,
         )
         if completed.returncode:

@@ -4,24 +4,25 @@ import sys
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlencode
 
 import requests
 from bs4 import BeautifulSoup
 from tqdm import tqdm
 
-# ================= 复用之前的识别函数 =================
-from pathlib import Path
-
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from method_support import (
-    process_workbook, report_output, run_script, save_workbook, should_append_columns, write_columns,
+    check_cancelled, process_workbook, report_output, run_script, save_workbook, should_append_columns, write_columns,
     find_header_row, worksheet_column,
 )
+from Methods.lookup_cache import open_lookup_cache
 
 
 NAME_KEYWORDS = ('名称', 'name', 'compound', 'compounds')
+NIST_URL = "https://webbook.nist.gov/cgi/cbook.cgi"
+SOURCE = "NIST Chemistry WebBook"
 
 
 def is_name_header(value):
@@ -37,7 +38,6 @@ def get_cas_by_name(name):
         return "\\"
     
     clean_name = str(name).strip()
-    url = "https://webbook.nist.gov/cgi/cbook.cgi"
     params = {
         "Name": clean_name,
         "Units": "SI"
@@ -48,14 +48,14 @@ def get_cas_by_name(name):
     }
 
     try:
-        response = requests.get(url, params=params, headers=headers, timeout=15)
+        response = requests.get(NIST_URL, params=params, headers=headers, timeout=15)
         
         if response.status_code != 200:
             return "Connection Error"
             
         soup = BeautifulSoup(response.text, 'html.parser')
         
-        if "Search Results" in soup.title.text:
+        if soup.title and "Search Results" in soup.title.text:
             return "Ambiguous/List Found"
             
         if "Name Not Found" in response.text:
@@ -64,7 +64,7 @@ def get_cas_by_name(name):
         cas_label = soup.find('strong', string="CAS Registry Number:")
         if cas_label:
             cas_text = cas_label.next_sibling
-            if cas_text:
+            if isinstance(cas_text, str) and cas_text.strip():
                 return cas_text.strip()
         
         all_text = soup.get_text()
@@ -80,7 +80,7 @@ def get_cas_by_name(name):
         return "Error"
 
 # ================= 处理单个工作表，添加 CAS 列 =================
-def process_sheet_add_cas(ws, name_col_param, show_progress=True):
+def process_sheet_add_cas(ws, name_col_param, show_progress=True, *, cache=None):
     """为工作表计算CAS号列。"""
     name_col = worksheet_column(ws, name_col_param)
     header_idx = find_header_row(ws, is_name_header, column=name_col)
@@ -103,10 +103,17 @@ def process_sheet_add_cas(ws, name_col_param, show_progress=True):
     # 查询 CAS，建立缓存
     cas_cache = {}
     desc = "查询 CAS 号"
-    for name in tqdm(name_set, desc=desc, disable=not show_progress, unit="个"):
-        cas = get_cas_by_name(name)
+    for name in tqdm(sorted(name_set), desc=desc, disable=not show_progress, unit="个"):
+        check_cancelled()
+        cas = cache.get(SOURCE, name) if cache is not None else None
+        if cas is None:
+            cas = get_cas_by_name(name)
+            if cache is not None:
+                url = f"{NIST_URL}?{urlencode({'Name': name, 'Units': 'SI'})}"
+                confirmed = bool(re.fullmatch(r"\d{2,7}-\d{2}-\d", cas))
+                cache.record(SOURCE, name, url, cas, confirmed=confirmed)
+            time.sleep(1)
         cas_cache[name] = cas
-        time.sleep(1)   # 礼貌爬虫
 
     values = []
     for row in data_rows:
@@ -128,13 +135,15 @@ def main():
     wb = openpyxl.load_workbook(option["File"])
 
     try:
-        append = should_append_columns(wb)
+        with open_lookup_cache() as cache:
+            append = should_append_columns(wb)
 
-        def process(ws):
-            result = process_sheet_add_cas(ws, name_col_param)
-            write_columns(ws, *result, append=append)
+            def process(ws):
+                result = process_sheet_add_cas(ws, name_col_param, cache=cache)
+                write_columns(ws, *result, append=append)
 
-        process_workbook(wb, process)
+            process_workbook(wb, process)
+        check_cancelled()
         out_path = save_workbook(wb, "_with_cas")
         print(f"处理完成，文件保存至：{out_path}")
         report_output(out_path)

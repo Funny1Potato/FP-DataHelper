@@ -218,7 +218,7 @@ finally:
         with patch.object(Datahelper, "load_settings", return_value={"auto_check_update": False}):
             window = Datahelper.MainForm()
         try:
-            window.ChooseMethods.setCurrentText("Sorter-0.1.0")
+            window.ChooseMethods.setCurrentIndex(window.ChooseMethods.findData("Sorter-0.1.0"))
             window.file.setText(str(self.input))
             window.run_clicked()
             self.assertFalse(window.batch.isEnabled())
@@ -230,6 +230,47 @@ finally:
                 window.job.stop()
                 self.wait(lambda: window.job is None)
             window.close()
+
+    def test_main_ri_dropdowns_keep_selections_and_submit_legacy_parameters(self):
+        with patch.object(Datahelper, "load_settings", return_value={"auto_check_update": False}):
+            window = Datahelper.MainForm()
+        self.addCleanup(window.close)
+        selector = window.ChooseMethods
+        selector.setCurrentIndex(selector.findData("RI_Calculator"))
+        window.file.setText(str(self.input))
+        form = window.parameters
+        self.assertEqual(form.values()[1], "L,A")
+        form.inputs[0].setText(str(self.input))
+        form.formula.setCurrentIndex(form.formula.findData("B"))
+        form.aggregate.setCurrentIndex(form.aggregate.findData("MIN"))
+        form.ri_name.setText("c")
+        selector.setCurrentIndex(selector.findData("Threshold_Full"))
+        self.assertTrue(form.formula.isHidden())
+        self.assertEqual(form.values()[1], "d")
+        selector.setCurrentIndex(selector.findData("RI_Calculator"))
+        with patch.object(window, "start_single") as start:
+            window.run_clicked()
+        method, options = start.call_args.args
+        self.assertEqual(method, "RI_Calculator")
+        self.assertEqual(options["Para1"], str(self.input))
+        self.assertEqual(options["Para2"], "B,MIN")
+        self.assertEqual(options["Para3"], ",C")
+
+    def test_batch_dialog_threshold_choices_keep_preset_codes(self):
+        dialog = Datahelper.AddTaskDialog(["Threshold_Full", "RI_Calculator"])
+        self.addCleanup(dialog.close)
+        self.assertIsNone(dialog.get_task())
+        dialog.method_combo.setCurrentIndex(dialog.method_combo.findData("Threshold_Full"))
+        editor = dialog.parameters
+        editor.inputs[0].setText("D")
+        self.assertFalse(editor.threshold_mode.isEditable())
+        for code in ("d", "c", "m"):
+            editor.threshold_mode.setCurrentIndex(editor.threshold_mode.findData(code))
+            self.assertEqual(dialog.get_task(), {"method": "Threshold_Full", "para1": "D", "para2": code, "para3": ""})
+        dialog.method_combo.setCurrentIndex(dialog.method_combo.findData("RI_Calculator"))
+        editor.formula.setCurrentIndex(editor.formula.findData("K"))
+        editor.aggregate.setCurrentIndex(editor.aggregate.findData("MAX"))
+        self.assertEqual(dialog.get_task()["para2"], "K,MAX")
 
 
 class WorkbookTests(unittest.TestCase):
@@ -493,10 +534,13 @@ class WorkbookTests(unittest.TestCase):
         workbook.active.append([8, 4])
         workbook.save(reference)
         peaks = openpyxl.Workbook()
-        peaks.active.append(["Name", "Time"])
+        peaks.active.append(["Name", "Time", "Time 2"])
         peaks.active.append(["linear midpoint", 3])
         peaks.active.append(["log midpoint", math.sqrt(8)])
         peaks.active.append(["upper", 4])
+        peaks.active.append(["valid with NaN", 3, "NaN"])
+        peaks.active.append(["valid with infinity", "inf", 3])
+        peaks.active.append(["no valid time", "NaN", "-inf"])
         peaks.save(source)
         result, output = self.run_method(
             "RI_Calculator", source, Para1=str(reference), Para2="B,A"
@@ -504,7 +548,8 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with contextlib.closing(openpyxl.load_workbook(output)) as report:
             self.assertEqual([row[1:3] for row in list(report.active.values)[1:]],
-                             [(717, 700), (700, 682.8), (800, 800)])
+                             [(717, 700), (700, 682.8), (800, 800),
+                              (717, 700), (717, 700), (None, None)])
 
     def test_ri_rejects_duplicate_carbon_or_nonincreasing_time(self):
         method = load_method("RI_Calculator")
@@ -750,6 +795,197 @@ class WorkbookTests(unittest.TestCase):
         write_columns(sheet, *columns)
         self.assertEqual(list(sheet.values)[1], ("83-32-9", "compound", 2))
         self.assertTrue(sheet["B2"].font.bold)
+
+    def test_alignment_preview_and_audit_agree_on_header_groups_and_skips(self):
+        book = openpyxl.Workbook()
+        book.active.title = "Peaks"
+        book.active.append(["Chromatogram export"])
+        book.active.append(["Time", "Name", "Area", "Time", "Name", "Area"])
+        book.active.append([1, "benzene", 8, 1.1, "benzene", 7])
+        book.active.append([1.2, "benzene", 12, 1.3, "benzene", 10])
+        book.active.append([4, None, 9])
+        bad = book.create_sheet("Merged")
+        bad.append(["Time", "Name", "Area", "Time", "Name", "Area"])
+        bad.append([1, "benzene", 8, 1.1, "benzene", 7])
+        bad.merge_cells("B2:C2")
+        filename = self.work / "alignment.xlsx"
+        book.save(filename)
+        original = filename.read_bytes()
+
+        preview = self.run_terminal("sort", filename, "--preview")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        preview_book = openpyxl.load_workbook(json.loads(preview.stdout)["output_file"])
+        try:
+            _, group_one, group_two, *skips = preview_book.active.values
+            self.assertEqual(group_one[:7], ("Peaks", 2, 1, "A", "Time", "B", "Name"))
+            self.assertEqual(group_two[:7], ("Peaks", 2, 2, "D", "Time", "E", "Name"))
+            self.assertTrue(all(row[0] == "Merged" and "合并单元格" in row[-1] for row in skips))
+        finally:
+            preview_book.close()
+
+        aligned = self.run_terminal("sort", filename, "--rt-tolerance", "0.5", "--audit")
+        self.assertEqual(aligned.returncode, 0, aligned.stderr)
+        result = openpyxl.load_workbook(json.loads(aligned.stdout)["output_file"])
+        try:
+            review = list(result["对齐复核"].values)[1:]
+            matched = next(row for row in review if row[:5] == ("Peaks", "采用", 3, 2, 3))
+            self.assertAlmostEqual(matched[7], 0.1)
+            self.assertTrue(any(row[:5] == ("Peaks", "候选冲突", 3, 1, 4) for row in review))
+            self.assertTrue(any(row[1] == "跳过峰" and row[4] == 5 for row in review))
+            self.assertTrue(any(row[:2] == ("Merged", "跳过工作表") for row in review))
+            self.assertEqual(result.sheetnames, ["Peaks", "Merged", "对齐复核"])
+        finally:
+            result.close()
+        self.assertEqual(filename.read_bytes(), original)
+
+    def test_alignment_includes_exact_tolerance_and_skips_blank_names(self):
+        book = openpyxl.Workbook()
+        book.active.append(["Time", "Name", "Area", "Time", "Name", "Area"])
+        book.active.append([0.6, "boundary", 1, 1.1, "boundary", 2])
+        book.active.append([0.6, "beyond", 3, 1.1000001, "beyond", 4])
+        book.active.append([1.0, "   ", 5, 1.1, "\t", 6])
+        source = self.work / "alignment-boundary.xlsx"
+        book.save(source)
+
+        aligned = self.run_terminal("sort", source, "--rt-tolerance", "0.5", "--audit")
+        self.assertEqual(aligned.returncode, 0, aligned.stderr)
+        with contextlib.closing(openpyxl.load_workbook(json.loads(aligned.stdout)["output_file"])) as result:
+            self.assertEqual(list(result.active.values)[1:], [
+                ("boundary", 0.6, 1, 1.1, 2),
+                ("beyond", 0.6, 3, None, None),
+                ("beyond", None, None, 1.1000001, 4),
+            ])
+            audit = list(result["对齐复核"].values)[1:]
+            self.assertEqual([row[7] for row in audit if row[5] == "boundary"], [0, 0.5])
+            blank = [row for row in audit if row[4] == 4]
+            self.assertEqual([(row[1], row[3]) for row in blank], [("跳过峰", 1), ("跳过峰", 2)])
+
+    def test_network_cache_resumes_only_unconfirmed_lookups_after_reopen(self):
+        import sqlite3
+        from Methods.lookup_cache import open_lookup_cache
+
+        module = load_method("Name_to_CAS--AromaNexus")
+        sheet = openpyxl.Workbook().active
+        sheet.append(["Name"])
+        sheet.append(["acetic acid"])
+        sheet.append(["benzene"])
+        path = self.work / "lookup.sqlite3"
+        with patch.object(module.time, "sleep"):
+            with (open_lookup_cache(path) as cache,
+                  patch.object(module, "get_cas_by_name", side_effect=["64-19-7", "Connection Error"])):
+                columns = module.process_sheet_add_cas(sheet, "", show_progress=False, cache=cache)
+                self.assertEqual(columns[-1], [("64-19-7",), ("Connection Error",)])
+            with contextlib.closing(sqlite3.connect(path)) as database:
+                records = list(database.execute("SELECT status, source_url, checked_at FROM lookups ORDER BY lookup_key"))
+                self.assertEqual([row[0] for row in records], ["confirmed", "retry"])
+                self.assertIn("Name=acetic+acid", records[0][1])
+                self.assertTrue(records[0][2].endswith("+00:00"))
+            with (open_lookup_cache(path) as cache,
+                  patch.object(module, "get_cas_by_name", return_value="71-43-2") as lookup):
+                columns = module.process_sheet_add_cas(sheet, "", show_progress=False, cache=cache)
+                self.assertEqual(columns[-1], [("64-19-7",), ("71-43-2",)])
+                lookup.assert_called_once_with("benzene")
+
+    def test_odor_http_error_remains_retryable_and_cache_hits_skip_chrome(self):
+        from unittest.mock import Mock
+        from Methods.lookup_cache import open_lookup_cache
+        from method_support import OUTPUT_DIR_ENV
+
+        module = load_method("Cb_Spider--AromaNexus")
+        book = openpyxl.Workbook()
+        book.active.append(["CAS"])
+        book.active.append(["83-32-9"])
+        source = self.work / "odor.xlsx"
+        book.save(source)
+        cache_path = self.work / "odor-cache.sqlite3"
+        result = {"CB_Odor_Desc": "floral", "CB_Odor_Threshold": "\\", "CB_Odor_Type": "\\"}
+        driver = Mock()
+        with (patch.object(module, "open_lookup_cache", side_effect=lambda: open_lookup_cache(cache_path)),
+              patch.dict(os.environ, {OUTPUT_DIR_ENV: str(self.work / "odor-output")}),
+              patch.object(sys, "argv", ["odor", json.dumps({"File": str(source)})]),
+              patch.object(module.time, "sleep"), patch("builtins.input", side_effect=EOFError),
+              patch.object(module, "init_driver", return_value=driver) as launch,
+              patch.object(module, "_get_data_logic", side_effect=[RuntimeError("HTTP 503"), result]) as lookup):
+            with self.assertRaisesRegex(OSError, "HTTP 503"):
+                module.main()
+            module.main()
+            module.main()
+        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(driver.quit.call_count, 2)
+        files = list((self.work / "odor-output").glob("*.xlsx"))
+        self.assertEqual(len(files), 2)
+        for filename in files:
+            workbook = openpyxl.load_workbook(filename)
+            try:
+                self.assertEqual(workbook.active["B2"].value, "气味:floral")
+            finally:
+                workbook.close()
+
+    def test_selected_threshold_provenance_and_unit_normalized_oav_ranks(self):
+        book = openpyxl.Workbook()
+        book.active.append(["CAS", "样品 A 浓度", "样品 B 浓度"])
+        book.active.append(["64-19-7", 198000, 9.9])
+        book.active.append(["83-32-9", 800, 0.8])
+        book.active.append(["83-32-9", 800, -1])
+        book.active.append(["unknown", 1, 2])
+        peaks = self.work / "quantified.xlsx"
+        book.save(peaks)
+        calculated = self.run_terminal("threshold-full", peaks, "--trace", "--oav-medium", "water",
+                                       "--concentration", "B=ug/L", "--concentration", "C=mg/L")
+        self.assertEqual(calculated.returncode, 0, calculated.stderr)
+        result = openpyxl.load_workbook(json.loads(calculated.stdout)["output_file"])
+        try:
+            acetic = list(result["阈值溯源"].values)[1]
+            self.assertEqual(acetic[2], "64-19-7")
+            self.assertEqual(acetic[5:12], ("99", "99", "mg/L", "Czerny et al.", 2008, "detection", "水"))
+            cases = list(result["OAV排名"].values)[1:]
+            self.assertEqual([(row[3], row[4]) for row in cases[:4]], [(1, 10), (1, 10), (3, 2), (None, None)])
+            self.assertAlmostEqual(cases[5][4], 0.1)
+            self.assertEqual(cases[6][-1], "缺少有效的定量浓度")
+            original = openpyxl.load_workbook(peaks)
+            try:
+                self.assertEqual(original.active["B2"].value, 198000)
+            finally:
+                original.close()
+        finally:
+            result.close()
+
+    def test_oav_ranks_equal_ratios_with_understated_worksheet_dimensions(self):
+        book = openpyxl.Workbook()
+        book.active.append(["CAS", "Concentration"])
+        book.active.append(["83-32-9", 0.00072])
+        book.active.append(["64-19-7", 0.891])
+        book.active.append(["83-32-9", 0.00008])
+        normal = self.work / "normal.xlsx"
+        book.save(normal)
+        peaks = self.work / "understated.xlsx"
+        with zipfile.ZipFile(normal) as original, zipfile.ZipFile(peaks, "w") as updated:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "xl/worksheets/sheet1.xml":
+                    self.assertIn(b'<dimension ref="A1:B4"/>', data)
+                    data = data.replace(b'<dimension ref="A1:B4"/>', b'<dimension ref="A1:A1"/>')
+                updated.writestr(name, data)
+
+        calculated = self.run_terminal("threshold-full", peaks, "--oav-medium", "water", "--concentration", "B=mg/L")
+        self.assertEqual(calculated.returncode, 0, calculated.stderr)
+        with contextlib.closing(openpyxl.load_workbook(json.loads(calculated.stdout)["output_file"])) as result:
+            ranks = list(result["OAV排名"].values)[1:]
+            self.assertEqual([(row[3], row[4], row[5]) for row in ranks],
+                             [(1, 0.009, 2), (1, 0.009, 3), (3, 0.001, 4)])
+
+    def test_oav_rejects_retention_time_as_concentration(self):
+        book = openpyxl.Workbook()
+        book.active.append(["CAS", "Retention time (min)"])
+        book.active.append(["83-32-9", 3.7])
+        peaks = self.work / "retention.xlsx"
+        book.save(peaks)
+
+        calculated = self.run_terminal("threshold-full", peaks, "--oav-medium", "water", "--concentration", "B=mg/L")
+        self.assertNotEqual(calculated.returncode, 0)
+        self.assertIn("列 B 不是定量浓度列", calculated.stderr)
+        self.assertFalse(calculated.stdout.strip())
 
 
 class UpdaterTests(unittest.TestCase):

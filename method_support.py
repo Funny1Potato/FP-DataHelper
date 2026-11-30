@@ -15,6 +15,7 @@ CANCEL_PATH_ENV = "FP_DATAHELPER_CANCEL_PATH"
 OUTPUT_DIR_ENV = "FP_DATAHELPER_OUTPUT_DIR"
 METHOD_CANCELLED_EXIT_CODE = 130
 SORT_SOURCE_NAME = "_FPDataHelper_SortSources"
+REPORT_CODE_PREFIX = "FPDataHelperReport"
 
 
 class MethodCancelled(InterruptedError):
@@ -69,6 +70,7 @@ def check_cancelled():
 
 
 def save_workbook(workbook, suffix=""):
+    check_cancelled()
     directory = Path(os.environ.get(OUTPUT_DIR_ENV, "output"))
     directory.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -83,11 +85,48 @@ def save_workbook(workbook, suffix=""):
     return path
 
 
-def process_workbook(workbook, process_sheet):
+def is_report_sheet(sheet):
+    return (sheet.sheet_properties.codeName or "").startswith(REPORT_CODE_PREFIX)
+
+
+def data_sheets(workbook):
     sources = sort_source_sheets(workbook)
-    sheets = [sheet for sheet in workbook.worksheets if sheet.title not in sources]
+    return [sheet for sheet in workbook.worksheets
+            if sheet.title not in sources and not is_report_sheet(sheet)]
+
+
+def add_report(workbook, title, headers, rows):
+    """Write informational tabs that subsequent methods leave alone."""
+    def create_sheet():
+        sheet = workbook.create_sheet(title)
+        existing = {other.sheet_properties.codeName for other in workbook.worksheets}
+        code = next(f"{REPORT_CODE_PREFIX}{index}" for index in range(1, len(existing) + 2)
+                    if f"{REPORT_CODE_PREFIX}{index}" not in existing)
+        sheet.sheet_properties.codeName = code
+        sheet.freeze_panes = "A2"
+        sheet.append(headers)
+        return sheet
+
+    sheet = create_sheet()
+    row_number = 1
+    for values in rows:
+        if row_number == 1048576:
+            sheet.auto_filter.ref = sheet.dimensions
+            sheet = create_sheet()
+            row_number = 1
+        row_number += 1
+        for column, value in enumerate(values, 1):
+            cell = sheet.cell(row_number, column, value)
+            if cell.data_type == "f":
+                cell.data_type = "s"
+    sheet.auto_filter.ref = sheet.dimensions
+
+
+def process_workbook(workbook, process_sheet):
+    sheets = data_sheets(workbook)
     skipped = []
     for sheet in sheets:
+        check_cancelled()
         try:
             process_sheet(sheet)
         except ValueError as error:
@@ -98,6 +137,7 @@ def process_workbook(workbook, process_sheet):
             print(f"  {title}: {reason}")
     if len(skipped) == len(sheets):
         raise ValueError("没有成功处理任何工作表。")
+    return skipped
 
 
 def run_script(main):
@@ -193,6 +233,7 @@ def should_append_columns(workbook):
             for cell in sheet._cells.values()
         )
         for sheet in workbook.worksheets
+        if not is_report_sheet(sheet)
     )
 
 

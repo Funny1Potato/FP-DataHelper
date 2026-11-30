@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EMBEDDED_PYTHON = "python-3.10.11-embed-amd64"
 ROOT_FILES = (
     "Datahelper.py", "updater.py", "method_process.py", "method_support.py",
+    "Methods/desktop_options.py", "Methods/lookup_cache.py",
+    "ROADMAP.md",
     "fp_datahelper_cli.py", "skill_updates.py", "scripts/install_skill.py", "scripts/install_skill.ps1",
     "skills/fp-datahelper/SKILL.md", "INSTALL-SKILL.md",
     "builtin_workflows.json", "Version", "README.md", "LICENSE", "Requirement.txt",

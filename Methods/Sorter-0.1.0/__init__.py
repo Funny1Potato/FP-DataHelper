@@ -2,6 +2,7 @@ import openpyxl
 import sys
 import json
 from copy import copy
+from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 
@@ -12,7 +13,8 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from method_support import (
-    prepare_sort_values, process_workbook, report_output, require_saved_sort_values,
+    add_report, check_cancelled, data_sheets, prepare_sort_values, process_workbook,
+    report_output, require_saved_sort_values,
     run_script, save_workbook,
 )
 
@@ -133,9 +135,7 @@ def detect_groups(header_row_vals, count_param=None):
         })
     return groups, count
 
-def process_sheet(ws, dev, count_param, show_progress=True):
-    """计算新表头、对齐数据，以及原始单元格位置。"""
-    rows = list(ws.values)
+def sheet_layout(ws, rows, count_param):
     header_row_idx = detect_header_row(ws)
     relevant_rows = rows[header_row_idx:]
     header_row_vals = rows[header_row_idx]
@@ -156,41 +156,56 @@ def process_sheet(ws, dev, count_param, show_progress=True):
     if any(value is not None and col not in columns
            for row in relevant_rows for col, value in enumerate(row)):
         raise ValueError("检测到未归入任何组的数据，请检查分组。")
+    return header_row_idx, header_row_vals, groups
+
+
+def process_sheet(ws, dev, count_param, show_progress=True, audit=None):
+    """计算新表头、对齐数据，以及原始单元格位置。"""
+    rows = list(ws.values)
+    header_row_idx, header_row_vals, groups = sheet_layout(ws, rows, count_param)
+
+    def audit_row(status, target, group, row, name, time, difference=None, detail=None):
+        audit.append((ws.title, status, target, group + 1, row, name, time, difference, detail))
 
     # 4. 提取数据（从表头行下一行开始）
     data_rows = rows[header_row_idx+1:]
     records = []  # 每个元素：{group, time, name, others}
     for r_idx, row_vals in enumerate(data_rows):
+        check_cancelled()
         if not any(row_vals):  # 跳过全空行
             continue
         for g_idx, g in enumerate(groups):
             time_val = row_vals[g['time_col']] if g['time_col'] < len(row_vals) else None
             name_val = row_vals[g['name_col']] if g['name_col'] < len(row_vals) else None
-            if time_val is None or name_val is None:
-                # 缺少关键信息，跳过
+            name = str(name_val).strip() if name_val is not None else ""
+            source_row = header_row_idx + r_idx + 2
+            others = [row_vals[c] if c < len(row_vals) else None for c in g['other_cols']]
+            if time_val is None or not name:
+                if audit is not None and any(value is not None for value in (time_val, name_val, *others)):
+                    audit_row("跳过峰", None, g_idx, source_row, name_val, time_val, detail="缺少保留时间或名称")
                 continue
             # 时间转为浮点
             try:
                 t = float(time_val)
             except (ValueError, TypeError):
-                continue
+                t = float('nan')
             if not isfinite(t):
+                if audit is not None:
+                    audit_row("跳过峰", None, g_idx, source_row, name_val, str(time_val), detail="保留时间无效")
                 continue
-            name = str(name_val).strip()
-            # 其他列值
-            others = [row_vals[c] if c < len(row_vals) else None for c in g['other_cols']]
             records.append({
                 'group': g_idx,
-                'time': t,
+                'time': Decimal(str(t)),
                 'name': name,
                 'others': others,
-                'row': header_row_idx + r_idx + 2,
+                'row': source_row,
             })
 
     if not records:
         raise ValueError("未找到具有有效保留时间和名称的数据。")
 
     # 5. 对齐（按时间排序，按名称和时间差匹配）
+    tolerance = Decimal(str(dev))
     records.sort(key=lambda x: x['time'])
     used = [False] * len(records)
     merged_rows = []  # 每个元素：{'name': name, 'group_data': {g_idx: (time, others)} }
@@ -198,20 +213,33 @@ def process_sheet(ws, dev, count_param, show_progress=True):
     # 使用 tqdm 显示合并进度
     iter_records = tqdm(records, desc="合并对齐记录", disable=not show_progress, unit="条")
     for i, rec in enumerate(iter_records):
+        check_cancelled()
         if used[i]:
             continue
         # 创建新行
         name = rec['name']
         group_data = {rec['group']: rec}
         used[i] = True
+        target_row = header_row_idx + 2 + len(merged_rows)
         # 向后查找可以合并的记录
         for j in range(i+1, len(records)):
             rj = records[j]
-            if rj['time'] - rec['time'] > dev:
+            difference = rj['time'] - rec['time']
+            if difference > tolerance:
                 break
-            if not used[j] and rj['name'] == name and rj['group'] not in group_data:
+            if rj['name'] != name:
+                continue
+            if not used[j] and rj['group'] not in group_data:
                 group_data[rj['group']] = rj
                 used[j] = True
+            elif audit is not None:
+                reason = "候选已对齐到另一结果行" if used[j] else "该样品已采用其他候选"
+                audit_row("候选冲突", target_row, rj['group'], rj['row'], name, float(rj['time']),
+                          float(difference), reason)
+        if audit is not None:
+            for match in group_data.values():
+                audit_row("采用", target_row, match['group'], match['row'], name, float(match['time']),
+                          float(match['time'] - rec['time']))
         merged_rows.append({
             'name': name,
             'group_data': group_data,
@@ -240,15 +268,14 @@ def process_sheet(ws, dev, count_param, show_progress=True):
                 line.extend([(None, None)] * (1 + len(group['other_cols'])))
                 continue
             cols = (group['time_col'], *group['other_cols'])
-            for value, col in zip((record['time'], *record['others']), cols):
+            for value, col in zip((float(record['time']), *record['others']), cols):
                 line.append((value, (record['row'], col + 1)))
         data_lines.append(line)
 
     return header_row_idx + 1, header_columns, new_headers, data_lines
 
 
-def sort_sheet(ws, dev, count):
-    header_row = detect_header_row(ws) + 1
+def require_sortable(ws, header_row):
     if (any(merge.max_row >= header_row for merge in ws.merged_cells.ranges)
             or ws.tables or ws.auto_filter.ref
             or ws._charts or ws._images or ws._pivots
@@ -258,7 +285,10 @@ def sort_sheet(ws, dev, count):
                    for cell in ws._cells.values())):
         raise ValueError("排序区域含合并单元格、公式或其他依赖原位置的对象。")
 
-    header_row, header_columns, headers, data = process_sheet(ws, dev, count)
+
+def sort_sheet(ws, dev, count, audit=None):
+    require_sortable(ws, detect_header_row(ws) + 1)
+    header_row, header_columns, headers, data = process_sheet(ws, dev, count, audit=audit)
     if header_row + len(data) > 1048576:
         raise ValueError("对齐结果超出 Excel 的最大行数。")
     columns = {key: copy(value) for key, value in ws.column_dimensions.items()}
@@ -293,9 +323,36 @@ def sort_sheet(ws, dev, count):
             write_cell(row, col, value, position)
 
 
+def preview_workbook(wb, missing, count):
+    report = openpyxl.Workbook()
+    report.remove(report.active)
+    rows = []
+    for ws in data_sheets(wb):
+        header_row = detect_header_row(ws) + 1
+        try:
+            _, headers, groups = sheet_layout(ws, list(ws.values), count)
+        except ValueError as error:
+            rows.append((ws.title, header_row, None, None, None, None, None, str(error)))
+            continue
+        status = "可尝试对齐"
+        try:
+            require_saved_sort_values(ws, missing)
+            require_sortable(ws, header_row)
+        except ValueError as error:
+            status = str(error)
+        for index, group in enumerate(groups, 1):
+            time, name = group['time_col'], group['name_col']
+            rows.append((ws.title, header_row, index, get_column_letter(time + 1), headers[time],
+                         get_column_letter(name + 1), headers[name], status))
+    add_report(report, "对齐预览", ("工作表", "表头行", "样品组", "时间列", "时间表头", "名称列",
+                                "名称表头", "检查结果"), rows)
+    return report
+
+
 def out():
     option = json.loads(sys.argv[1])
-    dev = float(option.get("Para1", ""))
+    preview = option.get("Preview", False)
+    dev = 0 if preview else float(option.get("Para1") or "nan")
     if not isfinite(dev) or dev < 0:
         raise ValueError("保留时间偏差必须是非负数。")
     count_value = option.get("Para2", "").strip()
@@ -304,12 +361,30 @@ def out():
     wb = openpyxl.load_workbook(option["File"])
     try:
         missing = prepare_sort_values(wb, option["File"])
+        if preview:
+            report = preview_workbook(wb, missing, count)
+            try:
+                out_path = save_workbook(report, "_alignment_preview")
+                report_output(out_path)
+            finally:
+                report.close()
+            return
+
+        audit = [] if option.get("Audit") else None
 
         def process(ws):
             require_saved_sort_values(ws, missing)
-            sort_sheet(ws, dev, count)
+            rows = [] if audit is not None else None
+            sort_sheet(ws, dev, count, rows)
+            if audit is not None:
+                audit.extend(rows)
 
-        process_workbook(wb, process)
+        skipped = process_workbook(wb, process)
+        if audit is not None:
+            audit.extend((title, "跳过工作表", None, None, None, None, None, None, reason)
+                         for title, reason in skipped)
+            add_report(wb, "对齐复核", ("源工作表", "状态", "结果行", "样品组", "源行", "化合物",
+                                      "保留时间(min)", "与基准时间差(min)", "原因"), audit)
         out_path = save_workbook(wb)
         print(f"处理完成，文件保存至：{out_path}")
         report_output(out_path)
